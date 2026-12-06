@@ -84,7 +84,7 @@ static int video_init(void) {
 
 /* ---------------------------------------------------------------- timing overlay */
 static int s_overlay = 1;                                 /* left stick click toggles */
-static char s_ov[4][40];                                  /* text lines, refreshed once per stats window */
+static char s_ov[5][40];                                  /* text lines, refreshed once per stats window */
 
 static const struct { char c; u8 r[7]; } FONT[] = {
     {'0',{14,17,19,21,25,17,14}},{'1',{4,12,4,4,4,4,14}},{'2',{14,17,1,2,4,8,31}},{'3',{30,1,1,14,1,1,30}},
@@ -111,9 +111,9 @@ static void ov_text(u8 *base, int pitch, int x, int y, const char *t) {
 static void ov_draw(u8 *base, int pitch, int lines) {
     int y, x, i;
     if (!s_overlay) return;
-    for (y = 2; y < 2 + 4 * 9 + 3 && y < lines; y++)       /* dark backing box */
+    for (y = 2; y < 2 + 5 * 9 + 3 && y < lines; y++)       /* dark backing box */
         for (x = 2; x < SNES_W - 2; x++) ((u32 *)(base + (size_t)y * pitch))[x] = 0;
-    for (i = 0; i < 4; i++) ov_text(base, pitch, 5, 5 + i * 9, s_ov[i]);
+    for (i = 0; i < 5; i++) ov_text(base, pitch, 5, 5 + i * 9, s_ov[i]);
 }
 
 static void video_draw(void) {
@@ -243,7 +243,7 @@ static u64 prof_ticks(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); retu
 void __cdecl main(void) {
     LARGE_INTEGER freq, last, now, t0, t1, wstart; double acc = 0, step = 1.0 / 60.0988;
     double rend_ms = 0, rend_n = 0, samp_ms = 0, max_ms = 0; int frames = 0, shown = 0, wframes = 0, samples = 0, skipped = 0, tot_skipped = 0;
-    u64 ppu0 = 0, apu0 = 0;
+    u64 ppu0 = 0, apu0 = 0, sec0[4] = {0, 0, 0, 0};
     u8 *rom; u32 rsz;
     log_init();
     tt_log("[boot] Tooltime-X");
@@ -255,7 +255,7 @@ void __cdecl main(void) {
     snes_load(rom, rsz); snes_reset();
     audio_init();
     QueryPerformanceFrequency(&freq); QueryPerformanceCounter(&last); wstart = last;
-    strcpy(s_ov[0], "MEASURING"); s_ov[1][0] = s_ov[2][0] = s_ov[3][0] = 0;
+    strcpy(s_ov[0], "MEASURING"); s_ov[1][0] = s_ov[2][0] = s_ov[3][0] = s_ov[4][0] = 0;
     for (;;) {
         double dt; int todo, k;
         QueryPerformanceCounter(&now);
@@ -289,7 +289,9 @@ void __cdecl main(void) {
                 _snprintf(s_ov[1], sizeof s_ov[1], "CPU %d.%d  PPU %d.%d  APU %d.%d", (int)cpu, (int)(cpu * 10) % 10, (int)ppu, (int)(ppu * 10) % 10, (int)apu, (int)(apu * 10) % 10);
                 _snprintf(s_ov[2], sizeof s_ov[2], "SPEED %d.%d FPS OF 60.1  SKIP %d", fps10 / 10, fps10 % 10, skipped);
                 _snprintf(s_ov[3], sizeof s_ov[3], "BUDGET 16.6 MS  %d PCT USED", (int)(tot / 16.64 * 100.0));
-                tt_log("[ovl] %s | %s | %s", s_ov[0], s_ov[1], s_ov[2]);
+                { double q[4]; int j; for (j = 0; j < 4; j++) { q[j] = (double)(g.prof_sec[j] - sec0[j]) * tk; sec0[j] = g.prof_sec[j]; }
+                  _snprintf(s_ov[4], sizeof s_ov[4], "BG %d.%d SPR %d.%d CMP %d.%d FIN %d.%d", (int)q[0], (int)(q[0] * 10) % 10, (int)q[1], (int)(q[1] * 10) % 10, (int)q[2], (int)(q[2] * 10) % 10, (int)q[3], (int)(q[3] * 10) % 10); }
+                tt_log("[ovl] %s | %s | %s | %s", s_ov[0], s_ov[1], s_ov[2], s_ov[4]);
                 tot_skipped += skipped;
                 wframes = 0; rend_ms = 0; rend_n = 0; samp_ms = 0; max_ms = 0; samples = 0; skipped = 0;
                 ppu0 = g.prof_ppu; apu0 = g.prof_apu; wstart = now;

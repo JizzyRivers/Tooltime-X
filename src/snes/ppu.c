@@ -3,6 +3,8 @@
 #include <string.h>
 
 #define P g.ppu
+#define PT0 u64 _pt = g.prof_hook ? g.prof_hook() : 0
+#define PT1(i) do { if (g.prof_hook) { u64 _n = g.prof_hook(); g.prof_sec[i] += _n - _pt; _pt = _n; } } while (0)
 
 void ppu_init(void) { memset(&g.ppu, 0, sizeof g.ppu); g.ppu.lbright = 0xFF; g.ppu.pal_dirty = 1; }
 void ppu_reset(void) { P.inidisp = 0x8F; P.cg_flip = 0; }
@@ -329,9 +331,12 @@ void ppu_render_line(int line) {
     default: order = order7; nbg = 1; bpps[0] = 8; break;
     }
     for (n = 0; n < 4; n++) bg_any[n] = 0;
+    PT0;
     if (mode == 7) { if (en & 1) render_mode7(line); }
     else for (n = 0; n < nbg; n++) if ((en >> n) & 1) render_bg(n, line, bpps[n]);
+    PT1(0);
     if (en & 0x10) render_obj(line); else { obj_any = 0; obj_pri[0] = obj_pri[1] = obj_pri[2] = obj_pri[3] = 0; }
+    PT1(1);
     {   /* window masks only for layers that use them */
         int need = (P.tmw | P.tsw) & 0x1F, l;
         if (clipmode || prevmode) need |= 0x20;
@@ -345,32 +350,51 @@ void ppu_render_line(int line) {
         P.pal_dirty = 0; P.lbright = (u8)bright;
     }
     compose(order, P.tm & 0x1F, P.tmw & 0x1F, c_idx, c_lay, c_om);
+    PT1(2);
     if (!mathl && !clipmode) {                                   /* fast path: no colour math at all */
         for (x = 0; x < 256; x++) out[x] = P.lpal[c_idx[x]];
+        PT1(3);
         return;
+    }
+    if (!clipmode && !prevmode) {
+        /* does any pixel on this line actually sit on a layer with math enabled? (objects only when palette 4-7) */
+        int any = 0;
+        for (x = 0; x < 256; x++) { int ml = c_lay[x]; if (((mathl >> ml) & 1) && (ml != 4 || c_om[x])) { any = 1; break; } }
+        if (!any) { for (x = 0; x < 256; x++) out[x] = P.lpal[c_idx[x]]; PT1(3); return; }
     }
     if (P.cgwsel & 2) compose(order, P.ts & 0x1F, P.tsw & 0x1F, s_idx, s_lay, s_om);
     {
         u16 fixed = (u16)(P.fixed_r | (P.fixed_g << 5) | (P.fixed_b << 10));
+        int sub_mode = (P.cgwsel & 2) != 0, subtract = (P.cgadsub & 0x80) != 0, halfbit = (P.cgadsub & 0x40) != 0;
+        u32 efixed = (u32)(fixed & 0x1F) | ((u32)(fixed & 0x3E0) << 3) | ((u32)(fixed & 0x7C00) << 6);
         for (x = 0; x < 256; x++) {
-            int ml = c_lay[x], colwin = wmask[5][x], forceblack, prevent;
-            u16 main_c = P.cgc[c_idx[x]];
-            forceblack = clipmode == 3 || (clipmode == 1 && !colwin) || (clipmode == 2 && colwin);
-            prevent = prevmode == 3 || (prevmode == 1 && !colwin) || (prevmode == 2 && colwin);
-            if (forceblack) main_c = 0;
+            int ml = c_lay[x], colwin = wmask[5][x], forceblack = 0, prevent = 0;
+            u16 main_c;
+            if (clipmode || prevmode) {
+                forceblack = clipmode == 3 || (clipmode == 1 && !colwin) || (clipmode == 2 && colwin);
+                prevent = prevmode == 3 || (prevmode == 1 && !colwin) || (prevmode == 2 && colwin);
+            }
+            if (!forceblack && (prevent || !((mathl >> ml) & 1) || (ml == 4 && !c_om[x]))) { out[x] = P.lpal[c_idx[x]]; continue; }   /* untouched pixel */
+            main_c = forceblack ? 0 : P.cgc[c_idx[x]];
             if (!prevent && ((mathl >> ml) & 1) && (ml != 4 || c_om[x])) {
-                int r, gg, b, r2, g2, b2, half, sub_is_back = 1; u16 sub_c = fixed;
-                if ((P.cgwsel & 2) && s_lay[x] != 5) { sub_c = P.cgc[s_idx[x]]; sub_is_back = 0; }
-                r = main_c & 31; gg = (main_c >> 5) & 31; b = (main_c >> 10) & 31;
-                r2 = sub_c & 31; g2 = (sub_c >> 5) & 31; b2 = (sub_c >> 10) & 31;
-                half = (P.cgadsub & 0x40) && !((P.cgwsel & 2) && sub_is_back) && !forceblack;
-                if (P.cgadsub & 0x80) { r -= r2; gg -= g2; b -= b2; if (r < 0) r = 0; if (gg < 0) gg = 0; if (b < 0) b = 0; }
-                else { r += r2; gg += g2; b += b2; }
-                if (half) { r >>= 1; gg >>= 1; b >>= 1; }
-                if (r > 31) r = 31; if (gg > 31) gg = 31; if (b > 31) b = 31;
-                main_c = (u16)(r | (gg << 5) | (b << 10));
+                /* packed 5:5:5 -> fields at bits 0, 8, 16 so one add/sub does all three channels */
+                u32 ea = (u32)(main_c & 0x1F) | ((u32)(main_c & 0x3E0) << 3) | ((u32)(main_c & 0x7C00) << 6), eb = efixed, res;
+                int sub_is_back = 1;
+                if (sub_mode && s_lay[x] != 5) { u16 sc = P.cgc[s_idx[x]]; eb = (u32)(sc & 0x1F) | ((u32)(sc & 0x3E0) << 3) | ((u32)(sc & 0x7C00) << 6); sub_is_back = 0; }
+                if (subtract) {
+                    u32 d = (ea | 0x202020u) - eb, m = (~d >> 5) & 0x010101u;           /* field underflowed where bit 5 is clear */
+                    res = (d & 0x1F1F1Fu) & ~(m * 0x1Fu);
+                } else {
+                    u32 sm = ea + eb, m = (sm >> 5) & 0x010101u;                          /* field overflowed where bit 5 is set */
+                    res = (sm & 0x1F1F1Fu) | (m * 0x1Fu);
+                }
+                if (halfbit && !(sub_mode && sub_is_back) && !forceblack) res = (res >> 1) & 0x0F0F0Fu;
+                out[x] = ((u32)lut_c[res & 31] << 16) | ((u32)lut_c[(res >> 8) & 31] << 8) | lut_c[(res >> 16) & 31];
+                /* fields were R at bit 0, G at 8, B at 16: swap into 0xRRGGBB above */
+                continue;
             }
             out[x] = ((u32)lut_c[main_c & 31] << 16) | ((u32)lut_c[(main_c >> 5) & 31] << 8) | lut_c[(main_c >> 10) & 31];
         }
     }
+    PT1(3);
 }

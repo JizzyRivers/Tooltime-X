@@ -137,6 +137,7 @@ typedef struct {
     int skip_render;        /* host sets this on frames that will not be shown: PPU line rendering is skipped */
     u64 (*prof_hook)(void);
     u64 prof_ppu, prof_apu;
+    u64 prof_sec[4];        /* inside the PPU: BG decode, sprites, compose, final pixels */
 } snes_t;
 
 extern snes_t g;
