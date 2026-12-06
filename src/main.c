@@ -36,7 +36,9 @@ static void tt_log(const char *fmt, ...) {
 /* ---------------------------------------------------------------- video */
 static LPDIRECT3D8 s_d3d;
 static LPDIRECT3DDEVICE8 s_dev;
-static LPDIRECT3DTEXTURE8 s_tex;
+static LPDIRECT3DTEXTURE8 s_tex[2];
+static int s_cur;
+static int s_sharp = 1;                                   /* 1 = whole-number scaling with point sampling, 0 = smooth 4:3; right stick click toggles */
 static int s_w, s_h;
 
 typedef struct { float x, y, z, rhw; float u, v; } Vtx;
@@ -53,7 +55,7 @@ static int video_init(void) {
         memset(&pp, 0, sizeof pp);
         s_w = hd ? 1280 : 640; s_h = hd ? 720 : 480;
         pp.BackBufferWidth = s_w; pp.BackBufferHeight = s_h;
-        pp.BackBufferFormat = D3DFMT_X8R8G8B8; pp.BackBufferCount = 1;
+        pp.BackBufferFormat = D3DFMT_X8R8G8B8; pp.BackBufferCount = 2;      /* triple buffering: one long frame no longer misses a vsync */
         pp.SwapEffect = D3DSWAPEFFECT_DISCARD;
         if (hd) pp.Flags = D3DPRESENTFLAG_PROGRESSIVE | D3DPRESENTFLAG_WIDESCREEN;
         pp.FullScreen_RefreshRateInHz = 60;
@@ -64,7 +66,7 @@ static int video_init(void) {
         if (!hd) return 0;
         hd = 0;
     }
-    if (FAILED(IDirect3DDevice8_CreateTexture(s_dev, 256, 256, 1, 0, D3DFMT_LIN_X8R8G8B8, D3DPOOL_DEFAULT, &s_tex))) { tt_log("[video] CreateTexture failed"); return 0; }
+    { int i; for (i = 0; i < 2; i++) if (FAILED(IDirect3DDevice8_CreateTexture(s_dev, 256, 256, 1, 0, D3DFMT_LIN_X8R8G8B8, D3DPOOL_DEFAULT, &s_tex[i]))) { tt_log("[video] CreateTexture failed"); return 0; } }
     IDirect3DDevice8_SetVertexShader(s_dev, FVF);
     IDirect3DDevice8_SetRenderState(s_dev, D3DRS_ZENABLE, FALSE);
     IDirect3DDevice8_SetRenderState(s_dev, D3DRS_LIGHTING, FALSE);
@@ -118,22 +120,34 @@ static void ov_draw(u8 *base, int pitch, int lines) {
 
 static void video_draw(void) {
     D3DLOCKED_RECT lr; int y, lines = g.ppu.fb_lines ? g.ppu.fb_lines : 224;
-    float dh = (float)s_h, dw = dh * 4.0f / 3.0f;          /* 4:3 picture, pillarboxed */
-    float x0 = ((float)s_w - dw) * 0.5f, y0 = 0.0f;
+    float dw, dh, x0, y0;
     Vtx v[4];
-    if (SUCCEEDED(IDirect3DTexture8_LockRect(s_tex, 0, &lr, NULL, 0))) {
+    LPDIRECT3DTEXTURE8 tex;
+    s_cur ^= 1; tex = s_tex[s_cur];                       /* alternate textures so the GPU is never still reading the one we write */
+    if (SUCCEEDED(IDirect3DTexture8_LockRect(tex, 0, &lr, NULL, 0))) {
         for (y = 0; y < lines; y++) memcpy((u8 *)lr.pBits + (size_t)y * lr.Pitch, g.ppu.fb + y * SNES_W, SNES_W * 4);
         ov_draw((u8 *)lr.pBits, (int)lr.Pitch, lines);
-        IDirect3DTexture8_UnlockRect(s_tex, 0);
+        IDirect3DTexture8_UnlockRect(tex, 0);
+    }
+    if (s_sharp) {                                          /* whole-number scale: every source pixel is exactly the same size on screen */
+        int sc = s_w / 256 < s_h / lines ? s_w / 256 : s_h / lines;
+        if (sc < 1) sc = 1;
+        dw = (float)(256 * sc); dh = (float)(lines * sc);
+        x0 = (float)((s_w - 256 * sc) / 2); y0 = (float)((s_h - lines * sc) / 2);
+    } else {                                                /* smooth 4:3 */
+        dh = (float)s_h; dw = dh * 4.0f / 3.0f;
+        x0 = ((float)s_w - dw) * 0.5f; y0 = 0.0f;
     }
     v[0].x = x0;      v[0].y = y0;      v[0].u = 0;   v[0].v = 0;
     v[1].x = x0 + dw; v[1].y = y0;      v[1].u = 256; v[1].v = 0;
     v[2].x = x0;      v[2].y = y0 + dh; v[2].u = 0;   v[2].v = (float)lines;
     v[3].x = x0 + dw; v[3].y = y0 + dh; v[3].u = 256; v[3].v = (float)lines;
     { int i; for (i = 0; i < 4; i++) { v[i].z = 0.0f; v[i].rhw = 1.0f; } }
+    IDirect3DDevice8_SetTextureStageState(s_dev, 0, D3DTSS_MINFILTER, s_sharp ? D3DTEXF_POINT : D3DTEXF_LINEAR);
+    IDirect3DDevice8_SetTextureStageState(s_dev, 0, D3DTSS_MAGFILTER, s_sharp ? D3DTEXF_POINT : D3DTEXF_LINEAR);
     IDirect3DDevice8_Clear(s_dev, 0, NULL, D3DCLEAR_TARGET, D3DCOLOR_XRGB(0, 0, 0), 1.0f, 0);
     IDirect3DDevice8_BeginScene(s_dev);
-    IDirect3DDevice8_SetTexture(s_dev, 0, (LPDIRECT3DBASETEXTURE8)s_tex);
+    IDirect3DDevice8_SetTexture(s_dev, 0, (LPDIRECT3DBASETEXTURE8)tex);
     IDirect3DDevice8_DrawPrimitiveUP(s_dev, D3DPT_TRIANGLESTRIP, 2, v, sizeof(Vtx));
     IDirect3DDevice8_EndScene(s_dev);
     IDirect3DDevice8_Present(s_dev, NULL, NULL, NULL, NULL);
@@ -143,7 +157,7 @@ static void video_draw(void) {
 static HANDLE s_pad;
 
 static u16 read_pad(void) {
-    XINPUT_STATE st; u16 m = 0; static int lt_prev;
+    XINPUT_STATE st; u16 m = 0; static int lt_prev, rt_prev;
     if (!s_pad) s_pad = XInputOpen(XDEVICE_TYPE_GAMEPAD, 0, XDEVICE_NO_SLOT, NULL);
     if (!s_pad || XInputGetState(s_pad, &st) != ERROR_SUCCESS) return 0;
     {
@@ -157,6 +171,7 @@ static u16 read_pad(void) {
         if (p->sThumbLY > 16000) m |= PAD_UP;
         if (p->sThumbLY < -16000) m |= PAD_DOWN;
         { int lt = (w & XINPUT_GAMEPAD_LEFT_THUMB) != 0; if (lt && !lt_prev) s_overlay ^= 1; lt_prev = lt; }
+        { int rt = (w & XINPUT_GAMEPAD_RIGHT_THUMB) != 0; if (rt && !rt_prev) s_sharp ^= 1; rt_prev = rt; }
         if (w & XINPUT_GAMEPAD_START) m |= PAD_START;
         if (w & XINPUT_GAMEPAD_BACK) m |= PAD_SELECT;
         /* Xbox face layout mirrors the SNES diamond: A=B (bottom), X=Y (left), B=A (right), Y=X (top) */
@@ -241,8 +256,8 @@ static u8 *load_rom(u32 *size) {
 static u64 prof_ticks(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return (u64)t.QuadPart; }
 
 void __cdecl main(void) {
-    LARGE_INTEGER freq, last, now, t0, t1, wstart; double acc = 0, step = 1.0 / 60.0988;
-    double rend_ms = 0, rend_n = 0, samp_ms = 0, max_ms = 0; int frames = 0, shown = 0, wframes = 0, samples = 0, skipped = 0, tot_skipped = 0;
+    LARGE_INTEGER freq, last, now, t0, t1, wstart; double acc = 0, step = 1.0 / 60.0988, hz = 60.0;
+    double draw_ms = 0, draw_n = 0, rend_ms = 0, rend_n = 0, samp_ms = 0, max_ms = 0; int frames = 0, shown = 0, wframes = 0, samples = 0, skipped = 0, tot_skipped = 0;
     u64 ppu0 = 0, apu0 = 0, sec0[4] = {0, 0, 0, 0};
     u8 *rom; u32 rsz;
     log_init();
@@ -263,7 +278,7 @@ void __cdecl main(void) {
         if (dt > 0.1) dt = 0.1;
         acc += dt;
         snes_set_pad(0, read_pad());
-        todo = (int)(acc / step); if (todo > 3) { todo = 3; acc = step * 3; }
+        (void)step; (void)acc; todo = 1;                         /* locked to the display: Present blocks on vsync, one emulated frame per refresh */
         for (k = 0; k < todo; k++) {
             int last_of_batch = (k == todo - 1), sample;
             double ms;
@@ -276,7 +291,7 @@ void __cdecl main(void) {
             ms = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart;
             if (last_of_batch) { rend_ms += ms; rend_n += 1; if (sample) { samp_ms += ms; samples++; } if (ms > max_ms) max_ms = ms; }
             else skipped++;
-            audio_push(60.0988);
+            audio_push(hz);
             acc -= step; frames++; wframes++;
             if (wframes == 60) {                                 /* refresh the overlay text once per 60 emulated frames */
                 double secs = (double)(now.QuadPart - wstart.QuadPart) / (double)freq.QuadPart;
@@ -285,10 +300,12 @@ void __cdecl main(void) {
                 double cpu = samples ? samp_ms / samples - ppu - apu : 0;
                 int fps10 = (int)(60.0 / secs * 10.0 + 0.5);
                 if (cpu < 0) cpu = 0;
+                { double m = 60.0 / secs; if (m > 49.0 && m < 61.0) hz = m; }   /* audio follows the real refresh rate */
                 _snprintf(s_ov[0], sizeof s_ov[0], "EMU %d.%d MS  MAX %d.%d", (int)tot, (int)(tot * 10) % 10, (int)max_ms, (int)(max_ms * 10) % 10);
                 _snprintf(s_ov[1], sizeof s_ov[1], "CPU %d.%d  PPU %d.%d  APU %d.%d", (int)cpu, (int)(cpu * 10) % 10, (int)ppu, (int)(ppu * 10) % 10, (int)apu, (int)(apu * 10) % 10);
-                _snprintf(s_ov[2], sizeof s_ov[2], "SPEED %d.%d FPS OF 60.1  SKIP %d", fps10 / 10, fps10 % 10, skipped);
-                _snprintf(s_ov[3], sizeof s_ov[3], "BUDGET 16.6 MS  %d PCT USED", (int)(tot / 16.64 * 100.0));
+                _snprintf(s_ov[2], sizeof s_ov[2], "SPEED %d.%d FPS  SKIP %d", fps10 / 10, fps10 % 10, skipped);
+                { double dm = draw_n ? draw_ms / draw_n : 0;
+                  _snprintf(s_ov[3], sizeof s_ov[3], "BUDGET 16.6 MS %d PCT  DRAW %d.%d", (int)(tot / 16.64 * 100.0), (int)dm, (int)(dm * 10) % 10); draw_ms = 0; draw_n = 0; }
                 { double q[4]; int j; for (j = 0; j < 4; j++) { q[j] = (double)(g.prof_sec[j] - sec0[j]) * tk; sec0[j] = g.prof_sec[j]; }
                   _snprintf(s_ov[4], sizeof s_ov[4], "BG %d.%d SPR %d.%d CMP %d.%d FIN %d.%d", (int)q[0], (int)(q[0] * 10) % 10, (int)q[1], (int)(q[1] * 10) % 10, (int)q[2], (int)(q[2] * 10) % 10, (int)q[3], (int)(q[3] * 10) % 10); }
                 tt_log("[ovl] %s | %s | %s | %s", s_ov[0], s_ov[1], s_ov[2], s_ov[4]);
@@ -297,7 +314,7 @@ void __cdecl main(void) {
                 ppu0 = g.prof_ppu; apu0 = g.prof_apu; wstart = now;
             }
         }
-        video_draw(); shown++;
+        { LARGE_INTEGER d0, d1; QueryPerformanceCounter(&d0); video_draw(); QueryPerformanceCounter(&d1); draw_ms += (double)(d1.QuadPart - d0.QuadPart) * 1000.0 / (double)freq.QuadPart; draw_n += 1; shown++; }
         if (frames && (frames % 600) == 0 && todo) tt_log("[run] emulated %d shown %d skipped-renders %d", frames, shown, tot_skipped);
     }
 }

@@ -59,7 +59,7 @@ void ppu_write(u32 r, u8 v) {
     case 0x0C: P.bgnba[1] = v; break;
     case 0x0D: case 0x0F: case 0x11: case 0x13: {
         int n = (r - 0x0D) >> 1;
-        P.bghofs[n] = (u16)(((v << 8) | (P.bgofs_latch & 0xF8) | ((P.bghofs[n] >> 8) & 7)) & 0x3FF);
+        P.bghofs[n] = (u16)(((v << 8) | (P.bgofs_latch & 0xF8) | ((P.bghofs[n] >> 8) & 7)) & 0x7FF);   /* keep bit 10: it feeds the next write's low 3 bits */
         P.bgofs_latch = v;
         if (n == 0) { P.m7hofs = sext13((s16)((v << 8) | P.m7latch)); P.m7latch = v; }
         break; }
@@ -137,7 +137,7 @@ static void render_bg(int n, int line, int bpp) {
     u32 charbase = (u32)((P.bgnba[n >> 1] >> ((n & 1) * 4)) & 0xF) << 13;
     int big = (P.bgmode >> (4 + n)) & 1;
     int tilebytes = bpp * 8;
-    int hofs = P.bghofs[n], y = line + P.bgvofs[n];
+    int hofs = P.bghofs[n] & 0x3FF, y = line + P.bgvofs[n];
     int mode0 = (P.bgmode & 7) == 0;
     int cell, x0, c0 = hofs >> 3, s = hofs & 7, any = 0;
     memset(dst, 0, 256 * sizeof(u16));
@@ -161,11 +161,20 @@ static void render_bg(int n, int line, int bpp) {
         if (bpp == 8) hi = spread4[vr[(ta + 32) & 0xFFFF]] | (spread4[vr[(ta + 33) & 0xFFFF]] << 1) | (spread4[vr[(ta + 48) & 0xFFFF]] << 2) | (spread4[vr[(ta + 49) & 0xFFFF]] << 3);
         if (!(word | hi)) continue;                                  /* fully transparent row of a tile */
         basev = (u16)(0x8000 | (pri << 8) | (bpp == 2 ? pal * 4 + (mode0 ? n * 32 : 0) : bpp == 4 ? pal * 16 : 0));
+        any = 1; bg_pri[n][pri] = 1;
+        if (x0 >= 0 && x0 <= 248) {                                   /* whole cell on screen: 8 branchless stores */
+            u16 *d = dst + x0;
+#define PX(i, sh) { int v = (int)(((word >> (sh)) & 15) | (((hi >> (sh)) & 15) << 4)); d[i] = (u16)((basev + v) & (0 - (v != 0))); }
+            if (!hf) { PX(0, 28) PX(1, 24) PX(2, 20) PX(3, 16) PX(4, 12) PX(5, 8) PX(6, 4) PX(7, 0) }
+            else     { PX(0, 0) PX(1, 4) PX(2, 8) PX(3, 12) PX(4, 16) PX(5, 20) PX(6, 24) PX(7, 28) }
+#undef PX
+            continue;
+        }
         kfrom = x0 < 0 ? -x0 : 0; kto = x0 > 248 ? 256 - x0 : 8;
         for (k = kfrom; k < kto; k++) {
             int nib = (hf ? k : 7 - k) * 4, v = (word >> nib) & 15;
             if (hi) v |= ((hi >> nib) & 15) << 4;
-            if (v) { dst[x0 + k] = (u16)(basev + v); any = 1; bg_pri[n][pri] = 1; }
+            if (v) dst[x0 + k] = (u16)(basev + v);
         }
     }
     bg_any[n] = any;
