@@ -277,7 +277,7 @@ void __cdecl main(void) {
                 _snprintf(s_ov[0], sizeof s_ov[0], "EMU %d.%d MS  MAX %d.%d", (int)tot, (int)(tot * 10) % 10, (int)emu_max_win, (int)(emu_max_win * 10) % 10);
                 _snprintf(s_ov[1], sizeof s_ov[1], "CPU %d.%d  PPU %d.%d  APU %d.%d", (int)(tot - ppu - apu), (int)((tot - ppu - apu) * 10) % 10, (int)ppu, (int)(ppu * 10) % 10, (int)apu, (int)(apu * 10) % 10);
                 _snprintf(s_ov[2], sizeof s_ov[2], "SPEED %d.%d FPS OF 60.1", fps10 / 10, fps10 % 10);
-                _snprintf(s_ov[3], sizeof s_ov[3], "BUDGET 16.6 MS  %d USED", (int)(tot / 16.64 * 100.0));
+                _snprintf(s_ov[3], sizeof s_ov[3], "BUDGET 16.6 MS  %d PCT USED", (int)(tot / 16.64 * 100.0));
                 tt_log("[ovl] %s | %s | %s", s_ov[0], s_ov[1], s_ov[2]);
                 wframes = 0; emu_ms_win = 0; emu_max_win = 0; ppu0 = g.prof_ppu; apu0 = g.prof_apu; wstart = now;
             }

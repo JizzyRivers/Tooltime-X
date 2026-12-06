@@ -44,6 +44,11 @@ need windows, python 3, and the rxdk installed (`C:\ProgramData\RXDK`)
 | right trigger / black | r |
 | start / back | start / select |
 | d-pad or left stick | d-pad |
+| click left stick | timing overlay on / off |
+
+## timing overlay
+
+on by default, top left. click the left stick to hide it. it shows per frame cost averaged over 60 frames, split into cpu / ppu / apu, how many emulated fps ur really getting (should sit at 60), and how much of the 16.6 ms budget is used. the same numbers go to `E:\UDATA\54540001\tt.log` every second. if speed is under 60 on a real box, send me that line
 
 ## testing without a console
 
