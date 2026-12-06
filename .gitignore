@@ -1,0 +1,9 @@
+# game data and anything built from it
+baserom.*
+*.sfc
+*.smc
+*.zip
+data/
+out/
+tools/*.exe
+__pycache__/

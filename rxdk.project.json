@@ -1,0 +1,45 @@
+{
+  "name": "Tooltime-X",
+  "type": "executable",
+  "defaultConfiguration": "Release",
+  "configurations": {
+    "Release": {
+      "configuration": "release",
+      "sources": [
+        "src/main.c",
+        "src/snes/snes.c",
+        "src/snes/cpu.c",
+        "src/snes/ppu.c",
+        "src/snes/apu.c"
+      ],
+      "libraries": [
+        "libd3d8.lib",
+        "libd3dx8.lib",
+        "libxgraphics.lib",
+        "libdsound.lib",
+        "libxapi.lib",
+        "libc.lib",
+        "libcpp.lib",
+        "libkernel.lib"
+      ],
+      "includePaths": [ "src" ],
+      "defines": [],
+      "compileFlags": [
+        "-Wno-unused-function",
+        "-Wno-unused-variable"
+      ],
+      "deployPaths": [ "data" ],
+      "forceCopy": true,
+      "createIso": true,
+      "outputDir": "out/Release",
+      "imageBuild": {
+        "stackSize": 1048576,
+        "noLogo": true,
+        "noLibWarn": true,
+        "testId": "0x54540001",
+        "testName": "Tooltime X",
+        "testVersion": "1"
+      }
+    }
+  }
+}
