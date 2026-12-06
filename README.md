@@ -20,7 +20,7 @@ not a recomp, not a rewrite. its a small snes core written from scratch in plain
 * `src/snes/snes.c` memory map, dma + hdma, joypad, multiply / divide, the frame scheduler
 * `src/main.c` the rxdk host: d3d8 draws the frame, xinput is the pad, directsound plays the dsp output
 
-video goes out 4:3 (pillarboxed on 720p, 480 if ur not on hd). audio is resampled 32k to 48k
+video goes out at a whole number scale (3x on 720p, 2x on 480) so every pixel is the same size, click the right stick for smooth 4:3 instead. one emulated frame per screen refresh, locked to vsync, triple buffered. audio is resampled 32k to 48k and follows the real refresh rate
 
 ## build it
 
@@ -45,10 +45,11 @@ need windows, python 3, and the rxdk installed (`C:\ProgramData\RXDK`)
 | start / back | start / select |
 | d-pad or left stick | d-pad |
 | click left stick | timing overlay on / off |
+| click right stick | pixel perfect / smooth scaling |
 
 ## timing overlay
 
-on by default, top left. click the left stick to hide it. it shows per frame cost averaged over 60 frames, split into cpu / ppu / apu, how many emulated fps ur really getting (should sit at 60), and how much of the 16.6 ms budget is used. the same numbers go to `E:\UDATA\54540001\tt.log` every second. if speed is under 60 on a real box, send me that line
+on by default, top left. click the left stick to hide it. it shows per frame cost averaged over 60 frames, split into cpu / ppu / apu, how many emulated fps ur really getting (should sit at 60), how much of the 16.6 ms budget is used, how long the draw takes, and a split of the ppu into bg / sprites / compose / final. the same numbers go to `E:\UDATA\54540001\tt.log` every second. if speed is under 60 on a real box, send me that line
 
 ## testing without a console
 
@@ -61,8 +62,8 @@ that runs 1800 frames and taps start at frame 400 for 4 frames (`frame:hexmask:l
 
 ## status
 
-* boots, plays the logo, title, tool time set and the levels in xemu. sprites, transparency and music all work
-* **real console is untested.** xemu runs the xbox cpu at pc speed so the frame times in the log (7-10 ms of a 16.6 ms budget there) mean nothing for a 733 mhz pentium 3. if its too slow the ppu and dsp are where to look
+* plays the whole game on a real xbox at a steady 60, smooth scrolling, sound works. about 12 ms of the 16.6 ms budget per frame on a 733 mhz pentium 3
+* the judder i chased for ages wasnt timing at all, it was a bug in the bg scroll register. the low 3 bits come from the previous write and i masked the value to 10 bits too early, so every other 2 px step got lost and the background wobbled back and forth. if ur core scrolls weird check that first
 * only tested with this one game. other lorom games might work, might not, im not promising anything
 * not done: offset-per-tile (modes 2 and 4), mosaic, hi-res modes 5 and 6, cycle exact spc / dsp timing, save ram (this game has none so it doesnt matter here)
 
