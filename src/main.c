@@ -94,7 +94,7 @@ static const struct { char c; u8 r[7]; } FONT[] = {
     {'G',{14,17,16,23,17,17,15}},{'M',{17,27,21,21,17,17,17}},{'P',{30,17,17,30,16,16,16}},{'R',{30,17,17,30,20,18,17}},
     {'S',{15,16,16,14,1,1,30}},{'U',{17,17,17,17,17,17,14}},{'X',{17,17,10,4,10,17,17}},{'V',{17,17,17,17,17,10,4}},
     {'T',{31,4,4,4,4,4,4}},{'O',{14,17,17,17,17,17,14}},{'I',{14,4,4,4,4,4,14}},{'N',{17,25,21,19,17,17,17}},
-    {'L',{16,16,16,16,16,16,31}},{'D',{30,17,17,17,17,17,30}},{'B',{30,17,17,30,17,17,30}},{'H',{17,17,17,31,17,17,17}},
+    {'L',{16,16,16,16,16,16,31}},{'K',{17,18,20,24,20,18,17}},{'D',{30,17,17,17,17,17,30}},{'B',{30,17,17,30,17,17,30}},{'H',{17,17,17,31,17,17,17}},
     {'/',{1,1,2,4,8,16,16}},{'=',{0,0,31,0,31,0,0}},{':',{0,12,12,0,12,12,0}},
 };
 
@@ -241,8 +241,9 @@ static u8 *load_rom(u32 *size) {
 static u64 prof_ticks(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return (u64)t.QuadPart; }
 
 void __cdecl main(void) {
-    LARGE_INTEGER freq, last, now, t0, t1, wstart; double acc = 0, step = 1.0 / 60.0988, emu_ms = 0, emu_max = 0; int frames = 0, shown = 0, wframes = 0;
-    u64 ppu0 = 0, apu0 = 0; double emu_ms_win = 0, emu_max_win = 0;
+    LARGE_INTEGER freq, last, now, t0, t1, wstart; double acc = 0, step = 1.0 / 60.0988;
+    double rend_ms = 0, rend_n = 0, samp_ms = 0, max_ms = 0; int frames = 0, shown = 0, wframes = 0, samples = 0, skipped = 0, tot_skipped = 0;
+    u64 ppu0 = 0, apu0 = 0;
     u8 *rom; u32 rsz;
     log_init();
     tt_log("[boot] Tooltime-X");
@@ -253,40 +254,48 @@ void __cdecl main(void) {
     tt_log("[boot] rom %lu bytes", (unsigned long)rsz);
     snes_load(rom, rsz); snes_reset();
     audio_init();
-    g.prof_hook = prof_ticks;
     QueryPerformanceFrequency(&freq); QueryPerformanceCounter(&last); wstart = last;
     strcpy(s_ov[0], "MEASURING"); s_ov[1][0] = s_ov[2][0] = s_ov[3][0] = 0;
     for (;;) {
-        double dt; int ran = 0;
+        double dt; int todo, k;
         QueryPerformanceCounter(&now);
         dt = (double)(now.QuadPart - last.QuadPart) / (double)freq.QuadPart; last = now;
         if (dt > 0.1) dt = 0.1;
         acc += dt;
         snes_set_pad(0, read_pad());
-        while (acc >= step && ran < 3) {
+        todo = (int)(acc / step); if (todo > 3) { todo = 3; acc = step * 3; }
+        for (k = 0; k < todo; k++) {
+            int last_of_batch = (k == todo - 1), sample;
+            double ms;
+            g.skip_render = !last_of_batch;                      /* only the frame we are about to show gets drawn */
+            sample = s_overlay && last_of_batch && (frames & 7) == 0;
+            g.prof_hook = sample ? prof_ticks : NULL;            /* the timer calls themselves cost, so profile 1 frame in 8 */
             QueryPerformanceCounter(&t0);
             snes_run_frame();
             QueryPerformanceCounter(&t1);
-            { double ms = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart; emu_ms += ms; emu_ms_win += ms; if (ms > emu_max) emu_max = ms; if (ms > emu_max_win) emu_max_win = ms; }
+            ms = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart;
+            if (last_of_batch) { rend_ms += ms; rend_n += 1; if (sample) { samp_ms += ms; samples++; } if (ms > max_ms) max_ms = ms; }
+            else skipped++;
             audio_push(60.0988);
-            acc -= step; ran++; frames++; wframes++;
+            acc -= step; frames++; wframes++;
             if (wframes == 60) {                                 /* refresh the overlay text once per 60 emulated frames */
-                double secs = (double)(now.QuadPart - wstart.QuadPart) / (double)freq.QuadPart, tk = 1000.0 / (double)freq.QuadPart / 60.0;
-                double tot = emu_ms_win / 60.0, ppu = (double)(g.prof_ppu - ppu0) * tk, apu = (double)(g.prof_apu - apu0) * tk;
+                double secs = (double)(now.QuadPart - wstart.QuadPart) / (double)freq.QuadPart;
+                double tk = samples ? 1000.0 / (double)freq.QuadPart / samples : 0;
+                double tot = rend_n ? rend_ms / rend_n : 0, ppu = (double)(g.prof_ppu - ppu0) * tk, apu = (double)(g.prof_apu - apu0) * tk;
+                double cpu = samples ? samp_ms / samples - ppu - apu : 0;
                 int fps10 = (int)(60.0 / secs * 10.0 + 0.5);
-                _snprintf(s_ov[0], sizeof s_ov[0], "EMU %d.%d MS  MAX %d.%d", (int)tot, (int)(tot * 10) % 10, (int)emu_max_win, (int)(emu_max_win * 10) % 10);
-                _snprintf(s_ov[1], sizeof s_ov[1], "CPU %d.%d  PPU %d.%d  APU %d.%d", (int)(tot - ppu - apu), (int)((tot - ppu - apu) * 10) % 10, (int)ppu, (int)(ppu * 10) % 10, (int)apu, (int)(apu * 10) % 10);
-                _snprintf(s_ov[2], sizeof s_ov[2], "SPEED %d.%d FPS OF 60.1", fps10 / 10, fps10 % 10);
+                if (cpu < 0) cpu = 0;
+                _snprintf(s_ov[0], sizeof s_ov[0], "EMU %d.%d MS  MAX %d.%d", (int)tot, (int)(tot * 10) % 10, (int)max_ms, (int)(max_ms * 10) % 10);
+                _snprintf(s_ov[1], sizeof s_ov[1], "CPU %d.%d  PPU %d.%d  APU %d.%d", (int)cpu, (int)(cpu * 10) % 10, (int)ppu, (int)(ppu * 10) % 10, (int)apu, (int)(apu * 10) % 10);
+                _snprintf(s_ov[2], sizeof s_ov[2], "SPEED %d.%d FPS OF 60.1  SKIP %d", fps10 / 10, fps10 % 10, skipped);
                 _snprintf(s_ov[3], sizeof s_ov[3], "BUDGET 16.6 MS  %d PCT USED", (int)(tot / 16.64 * 100.0));
                 tt_log("[ovl] %s | %s | %s", s_ov[0], s_ov[1], s_ov[2]);
-                wframes = 0; emu_ms_win = 0; emu_max_win = 0; ppu0 = g.prof_ppu; apu0 = g.prof_apu; wstart = now;
+                tot_skipped += skipped;
+                wframes = 0; rend_ms = 0; rend_n = 0; samp_ms = 0; max_ms = 0; samples = 0; skipped = 0;
+                ppu0 = g.prof_ppu; apu0 = g.prof_apu; wstart = now;
             }
         }
-        if (ran == 3) acc = 0;                                  /* too slow: don't spiral */
         video_draw(); shown++;
-        if (frames && (frames % 300) == 0 && ran) {
-            tt_log("[run] frames %d shown %d emu avg %.2f ms max %.2f ms (budget 16.64)", frames, shown, emu_ms / 300.0, emu_max);
-            emu_ms = 0; emu_max = 0;
-        }
+        if (frames && (frames % 600) == 0 && todo) tt_log("[run] emulated %d shown %d skipped-renders %d", frames, shown, tot_skipped);
     }
 }

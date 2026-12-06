@@ -88,6 +88,8 @@ typedef struct {
     int mpy;
     /* frame output */
     u32 fb[SNES_W * SNES_H_MAX];
+    u8 pal_dirty, lbright;
+    u32 lpal[256];
     int fb_lines;
 } ppu_t;
 
@@ -132,6 +134,7 @@ typedef struct {
     s16 audio[2 * 2048]; int audio_count;
     u64 total_mclk;
     /* optional profiling: host sets prof_hook to a monotonic tick source; ticks accumulate per section */
+    int skip_render;        /* host sets this on frames that will not be shown: PPU line rendering is skipped */
     u64 (*prof_hook)(void);
     u64 prof_ppu, prof_apu;
 } snes_t;

@@ -4,7 +4,7 @@
 
 #define P g.ppu
 
-void ppu_init(void) { memset(&g.ppu, 0, sizeof g.ppu); }
+void ppu_init(void) { memset(&g.ppu, 0, sizeof g.ppu); g.ppu.lbright = 0xFF; g.ppu.pal_dirty = 1; }
 void ppu_reset(void) { P.inidisp = 0x8F; P.cg_flip = 0; }
 
 static const u8 vinc[4] = { 1, 32, 128, 128 };
@@ -84,7 +84,7 @@ void ppu_write(u32 r, u8 v) {
         if (!P.cg_flip) P.cg_latch = v;
         else {
             P.cgram[P.cgadd * 2] = P.cg_latch; P.cgram[P.cgadd * 2 + 1] = v & 0x7F;
-            P.cgc[P.cgadd] = (u16)(P.cg_latch | ((v & 0x7F) << 8));
+            P.cgc[P.cgadd] = (u16)(P.cg_latch | ((v & 0x7F) << 8)); P.pal_dirty = 1;
             P.cgadd++;
         }
         P.cg_flip ^= 1; break;
@@ -117,6 +117,17 @@ static u16 bgpix[4][256];
 static u16 objpix[256];
 static u8 wmask[6][256];
 
+static u32 spread4[256];
+static int spread_ready;
+static int bg_any[4], obj_any;
+static u8 bg_pri[4][2], obj_pri[4];                     /* which priorities actually have pixels this line */
+
+static void spread_init(void) {
+    int b, i;
+    for (b = 0; b < 256; b++) { u32 v = 0; for (i = 0; i < 8; i++) if ((b >> i) & 1) v |= 1u << (i * 4); spread4[b] = v; }
+    spread_ready = 1;
+}
+
 static void render_bg(int n, int line, int bpp) {
     u16 *dst = bgpix[n];
     u8 sc = P.bgsc[n];
@@ -126,41 +137,41 @@ static void render_bg(int n, int line, int bpp) {
     int tilebytes = bpp * 8;
     int hofs = P.bghofs[n], y = line + P.bgvofs[n];
     int mode0 = (P.bgmode & 7) == 0;
-    int cell, x0, c0 = hofs >> 3, s = hofs & 7;
+    int cell, x0, c0 = hofs >> 3, s = hofs & 7, any = 0;
     memset(dst, 0, 256 * sizeof(u16));
+    bg_pri[n][0] = bg_pri[n][1] = 0;
     for (cell = 0, x0 = -s; x0 < 256; cell++, x0 += 8) {
-        int cx = c0 + cell, col, row, subx = 0, suby = 0, r, k;
-        u32 ma, ta; u16 e; int tile, pal, pri, hf, vf;
-        u8 p0, p1, p2 = 0, p3 = 0, p4 = 0, p5 = 0, p6 = 0, p7 = 0;
+        int cx = c0 + cell, col, row, subx = 0, suby = 0, r, k, kfrom, kto;
+        u32 ma, ta, word, hi = 0; u16 e, basev; int tile, pal, pri, hf, vf;
+        const u8 *vr = P.vram;
         if (big) { col = (cx >> 1) & 63; subx = cx & 1; row = (y >> 4) & 63; suby = (y >> 3) & 1; }
         else { col = cx & 63; row = (y >> 3) & 63; }
         ma = mapbase + (u32)(((row & 31) << 5) | (col & 31)) * 2;
         if ((sc & 1) && (col & 32)) ma += 0x800;
         if ((sc & 2) && (row & 32)) ma += (sc & 1) ? 0x1000 : 0x800;
-        e = (u16)(P.vram[ma & 0xFFFF] | (P.vram[(ma + 1) & 0xFFFF] << 8));
+        e = (u16)(vr[ma & 0xFFFF] | (vr[(ma + 1) & 0xFFFF] << 8));
         tile = e & 0x3FF; pal = (e >> 10) & 7; pri = (e >> 13) & 1; hf = (e & 0x4000) != 0; vf = (e & 0x8000) != 0;
         if (big) tile += (subx ^ hf) + ((suby ^ vf) << 4);
         r = y & 7; if (vf) r = 7 - r;
         ta = (charbase + (u32)(tile & 0x3FF) * tilebytes + r * 2) & 0xFFFF;
-        p0 = P.vram[ta]; p1 = P.vram[(ta + 1) & 0xFFFF];
-        if (bpp >= 4) { p2 = P.vram[(ta + 16) & 0xFFFF]; p3 = P.vram[(ta + 17) & 0xFFFF]; }
-        if (bpp == 8) { p4 = P.vram[(ta + 32) & 0xFFFF]; p5 = P.vram[(ta + 33) & 0xFFFF]; p6 = P.vram[(ta + 48) & 0xFFFF]; p7 = P.vram[(ta + 49) & 0xFFFF]; }
-        for (k = 0; k < 8; k++) {
-            int x = x0 + k, bit = hf ? k : 7 - k, v;
-            if (x < 0 || x > 255) continue;
-            v = ((p0 >> bit) & 1) | (((p1 >> bit) & 1) << 1);
-            if (bpp >= 4) v |= (((p2 >> bit) & 1) << 2) | (((p3 >> bit) & 1) << 3);
-            if (bpp == 8) v |= (((p4 >> bit) & 1) << 4) | (((p5 >> bit) & 1) << 5) | (((p6 >> bit) & 1) << 6) | (((p7 >> bit) & 1) << 7);
-            if (!v) continue;
-            if (bpp == 2) v += pal * 4 + (mode0 ? n * 32 : 0);
-            else if (bpp == 4) v += pal * 16;
-            dst[x] = (u16)(0x8000 | (pri << 8) | v);
+        word = spread4[vr[ta]] | (spread4[vr[(ta + 1) & 0xFFFF]] << 1);
+        if (bpp >= 4) word |= (spread4[vr[(ta + 16) & 0xFFFF]] << 2) | (spread4[vr[(ta + 17) & 0xFFFF]] << 3);
+        if (bpp == 8) hi = spread4[vr[(ta + 32) & 0xFFFF]] | (spread4[vr[(ta + 33) & 0xFFFF]] << 1) | (spread4[vr[(ta + 48) & 0xFFFF]] << 2) | (spread4[vr[(ta + 49) & 0xFFFF]] << 3);
+        if (!(word | hi)) continue;                                  /* fully transparent row of a tile */
+        basev = (u16)(0x8000 | (pri << 8) | (bpp == 2 ? pal * 4 + (mode0 ? n * 32 : 0) : bpp == 4 ? pal * 16 : 0));
+        kfrom = x0 < 0 ? -x0 : 0; kto = x0 > 248 ? 256 - x0 : 8;
+        for (k = kfrom; k < kto; k++) {
+            int nib = (hf ? k : 7 - k) * 4, v = (word >> nib) & 15;
+            if (hi) v |= ((hi >> nib) & 15) << 4;
+            if (v) { dst[x0 + k] = (u16)(basev + v); any = 1; bg_pri[n][pri] = 1; }
         }
     }
+    bg_any[n] = any;
 }
 
 static void render_mode7(int line) {
     u16 *dst = bgpix[0];
+    bg_pri[0][0] = bg_pri[0][1] = 0;
     int x, yl = (P.m7sel & 2) ? 255 - line : line;
     int cx = P.m7x, cy = P.m7y;
     int xs = sext13((s16)(P.m7hofs - cx)), ys = sext13((s16)(P.m7vofs - cy));
@@ -177,24 +188,33 @@ static void render_mode7(int line) {
         }
         tile = P.vram[(((py >> 3) & 127) * 128 + ((px >> 3) & 127)) * 2];
         v = P.vram[(tile * 128 + (py & 7) * 16 + (px & 7) * 2 + 1) & 0xFFFF];
-        if (v) dst[x] = (u16)(0x8000 | v);
+        if (v) { dst[x] = (u16)(0x8000 | v); bg_any[0] = 1; bg_pri[0][0] = 1; }
     }
 }
 
 static const u8 spr_w[8][2] = { {8,16}, {8,32}, {8,64}, {16,32}, {16,64}, {32,64}, {16,32}, {16,32} };
 static const u8 spr_h[8][2] = { {8,16}, {8,32}, {8,64}, {16,32}, {16,64}, {32,64}, {32,64}, {32,32} };
 
+static int spr_x[128], spr_wd[128], spr_ht[128]; static u8 spr_y[128]; static int oam_parsed;
+static void parse_oam(void) {
+    int i, szsel = P.obsel >> 5;
+    for (i = 0; i < 128; i++) {
+        const u8 *o = &P.oam[i * 4]; int hi = (P.oam[512 + (i >> 2)] >> ((i & 3) * 2)) & 3, big = (hi >> 1) & 1, sx = o[0] | ((hi & 1) << 8);
+        if (sx >= 256) sx -= 512;
+        spr_x[i] = sx; spr_y[i] = o[1]; spr_wd[i] = spr_w[szsel][big]; spr_ht[i] = spr_h[szsel][big];
+    }
+    oam_parsed = 1;
+}
+
 static void render_obj(int line) {
     int i, n = 0; int list[32];
     u32 base = (u32)(P.obsel & 7) << 14, second = base + (u32)(((P.obsel >> 3) & 3) + 1) * 0x2000;
     int szsel = P.obsel >> 5;
-    memset(objpix, 0, sizeof objpix);
+    memset(objpix, 0, sizeof objpix); obj_any = 0; obj_pri[0] = obj_pri[1] = obj_pri[2] = obj_pri[3] = 0;
+    if (line == 1 || !oam_parsed) parse_oam();
     for (i = 0; i < 128 && n < 32; i++) {
-        u8 *o = &P.oam[i * 4]; int hi = (P.oam[512 + (i >> 2)] >> ((i & 3) * 2)) & 3;
-        int w = spr_w[szsel][(hi >> 1) & 1], h = spr_h[szsel][(hi >> 1) & 1];
-        int sx = o[0] | ((hi & 1) << 8); int dy = (line - 1 - o[1]) & 0xFF;
-        if (sx >= 256) sx -= 512;
-        if (dy >= h || sx + w <= 0 || sx >= 256) continue;
+        int sx = spr_x[i], sw = spr_wd[i], dy = (line - 1 - spr_y[i]) & 0xFF;
+        if (dy >= spr_ht[i] || sx + sw <= 0 || sx >= 256) continue;
         list[n++] = i;
     }
     while (n--) {
@@ -211,13 +231,14 @@ static void render_obj(int line) {
             int col = hf ? tw - 1 - tx : tx, k;
             int tn = ((((tile >> 4) + (dy >> 3)) & 0xF) << 4) | ((tile + col) & 0xF);
             u32 ta = (tb + (u32)tn * 32 + (dy & 7) * 2) & 0xFFFF;
-            u8 p0 = P.vram[ta], p1 = P.vram[(ta + 1) & 0xFFFF], p2 = P.vram[(ta + 16) & 0xFFFF], p3 = P.vram[(ta + 17) & 0xFFFF];
+            u32 word = spread4[P.vram[ta]] | (spread4[P.vram[(ta + 1) & 0xFFFF]] << 1) | (spread4[P.vram[(ta + 16) & 0xFFFF]] << 2) | (spread4[P.vram[(ta + 17) & 0xFFFF]] << 3);
+            u16 basev = (u16)(0x8000 | (pri << 8) | ((pal >= 4) ? 0x1000 : 0) | (128 + pal * 16));
+            if (!word) continue;
             for (k = 0; k < 8; k++) {
-                int x = sx + tx * 8 + k, bit = hf ? k : 7 - k, v;
+                int x = sx + tx * 8 + k, v;
                 if (x < 0 || x > 255) continue;
-                v = ((p0 >> bit) & 1) | (((p1 >> bit) & 1) << 1) | (((p2 >> bit) & 1) << 2) | (((p3 >> bit) & 1) << 3);
-                if (!v) continue;
-                objpix[x] = (u16)(0x8000 | (pri << 8) | ((pal >= 4) ? 0x1000 : 0) | (128 + pal * 16 + v));
+                v = (word >> ((hf ? k : 7 - k) * 4)) & 15;
+                if (v) { objpix[x] = (u16)(basev + v); obj_any = 1; obj_pri[pri] = 1; }
             }
         }
     }
@@ -258,38 +279,43 @@ static const u8 order2[] = { OB(3), BG(0,1), OB(2), BG(1,1), OB(1), BG(0,0), OB(
 static const u8 order6[] = { OB(3), BG(0,1), OB(2), OB(1), BG(0,0), OB(0), 0xFF };
 static const u8 order7[] = { OB(3), OB(2), OB(1), BG(0,0), BG(0,1), OB(0), 0xFF };
 
-/* find the top pixel of a screen; returns cgram index (or -1) and the layer in *layer, obj math flag in *objmath */
-static int pick(const u8 *order, int x, int enable, int wenable, int *layer, int *objmath) {
-    const u8 *o = order;
-    for (; *o != 0xFF; o++) {
-        int l = *o & 15, p = *o >> 4, v;
+/* paint one screen (main or sub) back to front into idx[] / lay[] / om[] */
+static void compose(const u8 *order, int enable, int wen, u8 *idx, u8 *lay, u8 *om) {
+    int cnt = 0, e, x;
+    while (order[cnt] != 0xFF) cnt++;
+    memset(idx, 0, 256); memset(lay, 5, 256); memset(om, 0, 256);
+    for (e = cnt - 1; e >= 0; e--) {
+        int l = order[e] & 15, p = order[e] >> 4, w = (wen >> l) & 1;
+        const u8 *wm = wmask[l];
         if (!((enable >> l) & 1)) continue;
         if (l == 4) {
-            v = objpix[x];
-            if (!(v & 0x8000) || ((v >> 8) & 3) != p) continue;
+            if (!obj_any || !obj_pri[p]) continue;
+            for (x = 0; x < 256; x++) {
+                int v = objpix[x];
+                if ((v & 0x8000) && ((v >> 8) & 3) == p && !(w && wm[x])) { idx[x] = (u8)v; lay[x] = 4; om[x] = (u8)((v >> 12) & 1); }
+            }
         } else {
-            v = bgpix[l][x];
-            if (!(v & 0x8000) || ((v >> 8) & 1) != p) continue;
+            const u16 *bp = bgpix[l];
+            if (!bg_any[l] || !bg_pri[l][p]) continue;
+            for (x = 0; x < 256; x++) {
+                int v = bp[x];
+                if ((v & 0x8000) && ((v >> 8) & 1) == p && !(w && wm[x])) { idx[x] = (u8)v; lay[x] = (u8)l; om[x] = 0; }
+            }
         }
-        if (((wenable >> l) & 1) && wmask[l][x]) continue;
-        *layer = l; *objmath = (l == 4) && (v & 0x1000);
-        return v & 0xFF;
     }
-    return -1;
 }
 
-static u32 rgb(u16 c, int bright) {
-    int r = c & 31, gg = (c >> 5) & 31, b = (c >> 10) & 31;
-    r = r * bright / 15; gg = gg * bright / 15; b = b * bright / 15;
-    return ((u32)((r << 3) | (r >> 2)) << 16) | ((u32)((gg << 3) | (gg >> 2)) << 8) | (u32)((b << 3) | (b >> 2));
-}
+static u8 c_idx[256], c_lay[256], c_om[256], s_idx[256], s_lay[256], s_om[256];
+static u8 lut_c[32];
 
 void ppu_render_line(int line) {
     u32 *out = P.fb + (line - 1) * SNES_W;
-    int mode = P.bgmode & 7, x, bright = P.inidisp & 15;
+    int mode = P.bgmode & 7, x, bright = P.inidisp & 15, n;
     const u8 *order;
     int en = (P.tm | P.ts) & 0x1F;
     int bpps[4], nbg;
+    int clipmode = (P.cgwsel >> 6) & 3, prevmode = (P.cgwsel >> 4) & 3, mathl = P.cgadsub & 0x3F;
+    if (!spread_ready) spread_init();
     P.fb_lines = (g.overscan ? 239 : 224);
     if (P.inidisp & 0x80) { for (x = 0; x < 256; x++) out[x] = 0; return; }
     switch (mode) {
@@ -302,37 +328,49 @@ void ppu_render_line(int line) {
     case 6: order = order6; nbg = 1; bpps[0] = 4; break;
     default: order = order7; nbg = 1; bpps[0] = 8; break;
     }
+    for (n = 0; n < 4; n++) bg_any[n] = 0;
     if (mode == 7) { if (en & 1) render_mode7(line); }
-    else { int n; for (n = 0; n < nbg; n++) if ((en >> n) & 1) render_bg(n, line, bpps[n]); }
-    if (en & 0x10) render_obj(line); else memset(objpix, 0, sizeof objpix);
-    { int l; for (l = 0; l < 6; l++) build_window(l); }
-
-    for (x = 0; x < 256; x++) {
-        int ml = 5, ol = 0, om = 0, idx; u16 main_c, sub_c; int sub_is_back = 1;
-        int forceblack = 0, prevent = 0, colwin = wmask[5][x];
-        idx = pick(order, x, P.tm & 0x1F, P.tmw & 0x1F, &ml, &om);
-        if (idx < 0) { main_c = P.cgc[0]; ml = 5; om = 0; }
-        else main_c = P.cgc[idx];
-        {   int cl = (P.cgwsel >> 6) & 3, pv = (P.cgwsel >> 4) & 3;
-            forceblack = cl == 3 || (cl == 1 && !colwin) || (cl == 2 && colwin);
-            prevent = pv == 3 || (pv == 1 && !colwin) || (pv == 2 && colwin); }
-        if (forceblack) main_c = 0;
-        if (!prevent && (P.cgadsub & 0x3F) && ((P.cgadsub >> ml) & 1) && (ml != 4 || om)) {
-            int r, gg, b, r2, g2, b2, half;
-            if (P.cgwsel & 2) {
-                int sl = 5, so = 0, sidx = pick(order, x, P.ts & 0x1F, P.tsw & 0x1F, &sl, &so);
-                if (sidx >= 0) { sub_c = P.cgc[sidx]; sub_is_back = 0; }
-                else { sub_c = (u16)(P.fixed_r | (P.fixed_g << 5) | (P.fixed_b << 10)); }
-            } else sub_c = (u16)(P.fixed_r | (P.fixed_g << 5) | (P.fixed_b << 10));
-            r = main_c & 31; gg = (main_c >> 5) & 31; b = (main_c >> 10) & 31;
-            r2 = sub_c & 31; g2 = (sub_c >> 5) & 31; b2 = (sub_c >> 10) & 31;
-            half = (P.cgadsub & 0x40) && !((P.cgwsel & 2) && sub_is_back) && !forceblack;
-            if (P.cgadsub & 0x80) { r -= r2; gg -= g2; b -= b2; if (r < 0) r = 0; if (gg < 0) gg = 0; if (b < 0) b = 0; }
-            else { r += r2; gg += g2; b += b2; }
-            if (half) { r >>= 1; gg >>= 1; b >>= 1; }
-            if (r > 31) r = 31; if (gg > 31) gg = 31; if (b > 31) b = 31;
-            main_c = (u16)(r | (gg << 5) | (b << 10));
+    else for (n = 0; n < nbg; n++) if ((en >> n) & 1) render_bg(n, line, bpps[n]);
+    if (en & 0x10) render_obj(line); else { obj_any = 0; obj_pri[0] = obj_pri[1] = obj_pri[2] = obj_pri[3] = 0; }
+    {   /* window masks only for layers that use them */
+        int need = (P.tmw | P.tsw) & 0x1F, l;
+        if (clipmode || prevmode) need |= 0x20;
+        for (l = 0; l < 6; l++) if ((need >> l) & 1) build_window(l);
+    }
+    /* palette -> output colours, rebuilt only when cgram or brightness changed */
+    if (P.pal_dirty || P.lbright != bright) {
+        int i;
+        for (i = 0; i < 32; i++) lut_c[i] = (u8)(((i * bright / 15) << 3) | ((i * bright / 15) >> 2));
+        for (i = 0; i < 256; i++) { u16 c = P.cgc[i]; P.lpal[i] = ((u32)lut_c[c & 31] << 16) | ((u32)lut_c[(c >> 5) & 31] << 8) | lut_c[(c >> 10) & 31]; }
+        P.pal_dirty = 0; P.lbright = (u8)bright;
+    }
+    compose(order, P.tm & 0x1F, P.tmw & 0x1F, c_idx, c_lay, c_om);
+    if (!mathl && !clipmode) {                                   /* fast path: no colour math at all */
+        for (x = 0; x < 256; x++) out[x] = P.lpal[c_idx[x]];
+        return;
+    }
+    if (P.cgwsel & 2) compose(order, P.ts & 0x1F, P.tsw & 0x1F, s_idx, s_lay, s_om);
+    {
+        u16 fixed = (u16)(P.fixed_r | (P.fixed_g << 5) | (P.fixed_b << 10));
+        for (x = 0; x < 256; x++) {
+            int ml = c_lay[x], colwin = wmask[5][x], forceblack, prevent;
+            u16 main_c = P.cgc[c_idx[x]];
+            forceblack = clipmode == 3 || (clipmode == 1 && !colwin) || (clipmode == 2 && colwin);
+            prevent = prevmode == 3 || (prevmode == 1 && !colwin) || (prevmode == 2 && colwin);
+            if (forceblack) main_c = 0;
+            if (!prevent && ((mathl >> ml) & 1) && (ml != 4 || c_om[x])) {
+                int r, gg, b, r2, g2, b2, half, sub_is_back = 1; u16 sub_c = fixed;
+                if ((P.cgwsel & 2) && s_lay[x] != 5) { sub_c = P.cgc[s_idx[x]]; sub_is_back = 0; }
+                r = main_c & 31; gg = (main_c >> 5) & 31; b = (main_c >> 10) & 31;
+                r2 = sub_c & 31; g2 = (sub_c >> 5) & 31; b2 = (sub_c >> 10) & 31;
+                half = (P.cgadsub & 0x40) && !((P.cgwsel & 2) && sub_is_back) && !forceblack;
+                if (P.cgadsub & 0x80) { r -= r2; gg -= g2; b -= b2; if (r < 0) r = 0; if (gg < 0) gg = 0; if (b < 0) b = 0; }
+                else { r += r2; gg += g2; b += b2; }
+                if (half) { r >>= 1; gg >>= 1; b >>= 1; }
+                if (r > 31) r = 31; if (gg > 31) gg = 31; if (b > 31) b = 31;
+                main_c = (u16)(r | (gg << 5) | (b << 10));
+            }
+            out[x] = ((u32)lut_c[main_c & 31] << 16) | ((u32)lut_c[(main_c >> 5) & 31] << 8) | lut_c[(main_c >> 10) & 31];
         }
-        out[x] = rgb(main_c, bright);
     }
 }
