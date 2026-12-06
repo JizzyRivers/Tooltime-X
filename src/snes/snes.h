@@ -131,6 +131,9 @@ typedef struct {
     /* audio out */
     s16 audio[2 * 2048]; int audio_count;
     u64 total_mclk;
+    /* optional profiling: host sets prof_hook to a monotonic tick source; ticks accumulate per section */
+    u64 (*prof_hook)(void);
+    u64 prof_ppu, prof_apu;
 } snes_t;
 
 extern snes_t g;

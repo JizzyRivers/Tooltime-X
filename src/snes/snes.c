@@ -303,7 +303,10 @@ void snes_run_frame(void) {
             if (!(g.timeup & 0x80)) { g.timeup |= 0x80; g.irq_line = 1; }
         }
         if (g.mclk < RENDER_CLOCK) run_cpu_to(RENDER_CLOCK);
-        if (line >= 1 && line < vstart) ppu_render_line(line);
+        if (line >= 1 && line < vstart) {
+            if (g.prof_hook) { u64 t0 = g.prof_hook(); ppu_render_line(line); g.prof_ppu += g.prof_hook() - t0; }
+            else ppu_render_line(line);
+        }
         if (irq_x > RENDER_CLOCK && irq_x >= 0) { /* irq after render point already handled above */ }
         run_cpu_to(LINE_CLOCKS);
         g.mclk -= LINE_CLOCKS;

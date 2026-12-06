@@ -81,6 +81,41 @@ static int video_init(void) {
     return 1;
 }
 
+
+/* ---------------------------------------------------------------- timing overlay */
+static int s_overlay = 1;                                 /* left stick click toggles */
+static char s_ov[4][40];                                  /* text lines, refreshed once per stats window */
+
+static const struct { char c; u8 r[7]; } FONT[] = {
+    {'0',{14,17,19,21,25,17,14}},{'1',{4,12,4,4,4,4,14}},{'2',{14,17,1,2,4,8,31}},{'3',{30,1,1,14,1,1,30}},
+    {'4',{2,6,10,18,31,2,2}},{'5',{31,16,30,1,1,17,14}},{'6',{6,8,16,30,17,17,14}},{'7',{31,1,2,4,8,8,8}},
+    {'8',{14,17,17,14,17,17,14}},{'9',{14,17,17,15,1,2,12}},{'.',{0,0,0,0,0,12,12}},
+    {'A',{14,17,17,31,17,17,17}},{'C',{14,17,16,16,16,17,14}},{'E',{31,16,16,30,16,16,31}},{'F',{31,16,16,30,16,16,16}},
+    {'G',{14,17,16,23,17,17,15}},{'M',{17,27,21,21,17,17,17}},{'P',{30,17,17,30,16,16,16}},{'R',{30,17,17,30,20,18,17}},
+    {'S',{15,16,16,14,1,1,30}},{'U',{17,17,17,17,17,17,14}},{'X',{17,17,10,4,10,17,17}},{'V',{17,17,17,17,17,10,4}},
+    {'T',{31,4,4,4,4,4,4}},{'O',{14,17,17,17,17,17,14}},{'I',{14,4,4,4,4,4,14}},{'N',{17,25,21,19,17,17,17}},
+    {'L',{16,16,16,16,16,16,31}},{'D',{30,17,17,17,17,17,30}},{'B',{30,17,17,30,17,17,30}},{'H',{17,17,17,31,17,17,17}},
+    {'/',{1,1,2,4,8,16,16}},{'=',{0,0,31,0,31,0,0}},{':',{0,12,12,0,12,12,0}},
+};
+
+static void ov_text(u8 *base, int pitch, int x, int y, const char *t) {
+    for (; *t && x + 6 <= SNES_W; t++, x += 6) {
+        const u8 *r = NULL; int row, col, i;
+        for (i = 0; i < (int)(sizeof FONT / sizeof FONT[0]); i++) if (FONT[i].c == *t) { r = FONT[i].r; break; }
+        if (!r) continue;
+        for (row = 0; row < 7; row++) for (col = 0; col < 5; col++)
+            if (r[row] & (16 >> col)) ((u32 *)(base + (size_t)(y + row) * pitch))[x + col] = 0xFFFFFF00u;   /* yellow */
+    }
+}
+
+static void ov_draw(u8 *base, int pitch, int lines) {
+    int y, x, i;
+    if (!s_overlay) return;
+    for (y = 2; y < 2 + 4 * 9 + 3 && y < lines; y++)       /* dark backing box */
+        for (x = 2; x < SNES_W - 2; x++) ((u32 *)(base + (size_t)y * pitch))[x] = 0;
+    for (i = 0; i < 4; i++) ov_text(base, pitch, 5, 5 + i * 9, s_ov[i]);
+}
+
 static void video_draw(void) {
     D3DLOCKED_RECT lr; int y, lines = g.ppu.fb_lines ? g.ppu.fb_lines : 224;
     float dh = (float)s_h, dw = dh * 4.0f / 3.0f;          /* 4:3 picture, pillarboxed */
@@ -88,6 +123,7 @@ static void video_draw(void) {
     Vtx v[4];
     if (SUCCEEDED(IDirect3DTexture8_LockRect(s_tex, 0, &lr, NULL, 0))) {
         for (y = 0; y < lines; y++) memcpy((u8 *)lr.pBits + (size_t)y * lr.Pitch, g.ppu.fb + y * SNES_W, SNES_W * 4);
+        ov_draw((u8 *)lr.pBits, (int)lr.Pitch, lines);
         IDirect3DTexture8_UnlockRect(s_tex, 0);
     }
     v[0].x = x0;      v[0].y = y0;      v[0].u = 0;   v[0].v = 0;
@@ -107,7 +143,7 @@ static void video_draw(void) {
 static HANDLE s_pad;
 
 static u16 read_pad(void) {
-    XINPUT_STATE st; u16 m = 0;
+    XINPUT_STATE st; u16 m = 0; static int lt_prev;
     if (!s_pad) s_pad = XInputOpen(XDEVICE_TYPE_GAMEPAD, 0, XDEVICE_NO_SLOT, NULL);
     if (!s_pad || XInputGetState(s_pad, &st) != ERROR_SUCCESS) return 0;
     {
@@ -120,6 +156,7 @@ static u16 read_pad(void) {
         if (p->sThumbLX > 16000) m |= PAD_RIGHT;
         if (p->sThumbLY > 16000) m |= PAD_UP;
         if (p->sThumbLY < -16000) m |= PAD_DOWN;
+        { int lt = (w & XINPUT_GAMEPAD_LEFT_THUMB) != 0; if (lt && !lt_prev) s_overlay ^= 1; lt_prev = lt; }
         if (w & XINPUT_GAMEPAD_START) m |= PAD_START;
         if (w & XINPUT_GAMEPAD_BACK) m |= PAD_SELECT;
         /* Xbox face layout mirrors the SNES diamond: A=B (bottom), X=Y (left), B=A (right), Y=X (top) */
@@ -201,8 +238,11 @@ static u8 *load_rom(u32 *size) {
     return buf;
 }
 
+static u64 prof_ticks(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return (u64)t.QuadPart; }
+
 void __cdecl main(void) {
-    LARGE_INTEGER freq, last, now, t0, t1; double acc = 0, step = 1.0 / 60.0988, emu_ms = 0, emu_max = 0; int frames = 0, shown = 0;
+    LARGE_INTEGER freq, last, now, t0, t1, wstart; double acc = 0, step = 1.0 / 60.0988, emu_ms = 0, emu_max = 0; int frames = 0, shown = 0, wframes = 0;
+    u64 ppu0 = 0, apu0 = 0; double emu_ms_win = 0, emu_max_win = 0;
     u8 *rom; u32 rsz;
     log_init();
     tt_log("[boot] Tooltime-X");
@@ -213,7 +253,9 @@ void __cdecl main(void) {
     tt_log("[boot] rom %lu bytes", (unsigned long)rsz);
     snes_load(rom, rsz); snes_reset();
     audio_init();
-    QueryPerformanceFrequency(&freq); QueryPerformanceCounter(&last);
+    g.prof_hook = prof_ticks;
+    QueryPerformanceFrequency(&freq); QueryPerformanceCounter(&last); wstart = last;
+    strcpy(s_ov[0], "MEASURING"); s_ov[1][0] = s_ov[2][0] = s_ov[3][0] = 0;
     for (;;) {
         double dt; int ran = 0;
         QueryPerformanceCounter(&now);
@@ -225,9 +267,20 @@ void __cdecl main(void) {
             QueryPerformanceCounter(&t0);
             snes_run_frame();
             QueryPerformanceCounter(&t1);
-            { double ms = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart; emu_ms += ms; if (ms > emu_max) emu_max = ms; }
+            { double ms = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart; emu_ms += ms; emu_ms_win += ms; if (ms > emu_max) emu_max = ms; if (ms > emu_max_win) emu_max_win = ms; }
             audio_push(60.0988);
-            acc -= step; ran++; frames++;
+            acc -= step; ran++; frames++; wframes++;
+            if (wframes == 60) {                                 /* refresh the overlay text once per 60 emulated frames */
+                double secs = (double)(now.QuadPart - wstart.QuadPart) / (double)freq.QuadPart, tk = 1000.0 / (double)freq.QuadPart / 60.0;
+                double tot = emu_ms_win / 60.0, ppu = (double)(g.prof_ppu - ppu0) * tk, apu = (double)(g.prof_apu - apu0) * tk;
+                int fps10 = (int)(60.0 / secs * 10.0 + 0.5);
+                _snprintf(s_ov[0], sizeof s_ov[0], "EMU %d.%d MS  MAX %d.%d", (int)tot, (int)(tot * 10) % 10, (int)emu_max_win, (int)(emu_max_win * 10) % 10);
+                _snprintf(s_ov[1], sizeof s_ov[1], "CPU %d.%d  PPU %d.%d  APU %d.%d", (int)(tot - ppu - apu), (int)((tot - ppu - apu) * 10) % 10, (int)ppu, (int)(ppu * 10) % 10, (int)apu, (int)(apu * 10) % 10);
+                _snprintf(s_ov[2], sizeof s_ov[2], "SPEED %d.%d FPS OF 60.1", fps10 / 10, fps10 % 10);
+                _snprintf(s_ov[3], sizeof s_ov[3], "BUDGET 16.6 MS  %d USED", (int)(tot / 16.64 * 100.0));
+                tt_log("[ovl] %s | %s | %s", s_ov[0], s_ov[1], s_ov[2]);
+                wframes = 0; emu_ms_win = 0; emu_max_win = 0; ppu0 = g.prof_ppu; apu0 = g.prof_apu; wstart = now;
+            }
         }
         if (ran == 3) acc = 0;                                  /* too slow: don't spiral */
         video_draw(); shown++;

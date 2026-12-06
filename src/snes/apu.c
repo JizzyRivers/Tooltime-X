@@ -496,6 +496,7 @@ u8 apu_port_read(int p) { apu_run_to(g.total_mclk + g.mclk); return A.out[p]; }
 void apu_port_write(int p, u8 v) { apu_run_to(g.total_mclk + g.mclk); A.in[p] = v; }
 
 void apu_run_to(u64 mclk_total) {
+    u64 prof0 = g.prof_hook ? g.prof_hook() : 0;
     u64 target = (mclk_total * 3125u) >> 16;      /* ~ master * 1.024MHz / 21.477MHz */
     while (A.clock < target) {
         int c = spc_step() + A.cycles; A.cycles = 0;
@@ -512,4 +513,5 @@ void apu_run_to(u64 mclk_total) {
         A.dsp_div += c;
         while (A.dsp_div >= 32) { A.dsp_div -= 32; dsp_sample(); }
     }
+    if (g.prof_hook) g.prof_apu += g.prof_hook() - prof0;
 }
