@@ -194,6 +194,7 @@ static s16 s_pkt[NPKT][PKT_MAX_SAMPLES * 2];
 static DWORD s_pkt_status[NPKT];
 static DWORD s_pkt_size[NPKT];
 static double s_out_acc;
+static int s_au_sent, s_au_dropped, s_au_failed;      /* packet counters for the log */
 
 static int audio_init(void) {
     WAVEFORMATEX wfx; DSSTREAMDESC d; HRESULT hr; LPDIRECTSOUND ds;
@@ -214,12 +215,13 @@ static int audio_init(void) {
 static void audio_push(double frame_hz) {
     int in = g.audio_count, out, i, slot = -1;
     static s16 prev_l, prev_r;
+    if (s_stream) DirectSoundDoWork();          /* dsound defers work until the title calls this, do it every frame */
     s_out_acc += (double)OUT_RATE / frame_hz;
     out = (int)s_out_acc; s_out_acc -= out;
     if (!s_stream || in <= 0 || out <= 0) return;
     if (out > PKT_MAX_SAMPLES) out = PKT_MAX_SAMPLES;
     for (i = 0; i < NPKT; i++) if (s_pkt_status[i] != XMEDIAPACKET_STATUS_PENDING) { slot = i; break; }
-    if (slot < 0) return;                       /* stream is full: drop this frame's audio */
+    if (slot < 0) { s_au_dropped++; return; }   /* stream is full: drop this frame's audio */
     {
         s16 *dst = s_pkt[slot]; double step = (double)in / out, pos = 0; int k;
         for (k = 0; k < out; k++, pos += step) {
@@ -234,9 +236,18 @@ static void audio_push(double frame_hz) {
         s_pkt_status[slot] = XMEDIAPACKET_STATUS_PENDING; s_pkt_size[slot] = 0;
         {   XMEDIAPACKET xmp; memset(&xmp, 0, sizeof xmp);
             xmp.pvBuffer = dst; xmp.dwMaxSize = (DWORD)out * 4; xmp.pdwStatus = &s_pkt_status[slot]; xmp.pdwCompletedSize = &s_pkt_size[slot];
-            if (FAILED(IDirectSoundStream_Process(s_stream, &xmp, NULL))) s_pkt_status[slot] = XMEDIAPACKET_STATUS_SUCCESS;
+            if (FAILED(IDirectSoundStream_Process(s_stream, &xmp, NULL))) { s_pkt_status[slot] = XMEDIAPACKET_STATUS_SUCCESS; s_au_failed++; }
+            else s_au_sent++;
         }
     }
+}
+
+/* sent climbing with done close behind = the stream is playing. done stuck and dropped climbing = packets never complete */
+static void audio_log(void) {
+    int i, pending = 0;
+    if (!s_stream) return;
+    for (i = 0; i < NPKT; i++) if (s_pkt_status[i] == XMEDIAPACKET_STATUS_PENDING) pending++;
+    tt_log("[audio] sent %d done %d dropped %d failed %d", s_au_sent, s_au_sent - pending, s_au_dropped, s_au_failed);
 }
 
 /* ---------------------------------------------------------------- rom + main */
@@ -310,6 +321,7 @@ void __cdecl main(void) {
                   _snprintf(s_ov[4], sizeof s_ov[4], "BG %d.%d SPR %d.%d CMP %d.%d FIN %d.%d", (int)q[0], (int)(q[0] * 10) % 10, (int)q[1], (int)(q[1] * 10) % 10, (int)q[2], (int)(q[2] * 10) % 10, (int)q[3], (int)(q[3] * 10) % 10); }
                 tt_log("[ovl] %s | %s | %s | %s", s_ov[0], s_ov[1], s_ov[2], s_ov[4]);
                 tot_skipped += skipped;
+                audio_log();
                 wframes = 0; rend_ms = 0; rend_n = 0; samp_ms = 0; max_ms = 0; samples = 0; skipped = 0;
                 ppu0 = g.prof_ppu; apu0 = g.prof_apu; wstart = now;
             }
